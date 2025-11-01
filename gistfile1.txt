@@ -1,0 +1,710 @@
+const { Client, GatewayIntentBits, EmbedBuilder, PermissionFlagsBits, REST, Routes, ActivityType } = require('discord.js');
+const { joinVoiceChannel, createAudioPlayer, createAudioResource, AudioPlayerStatus, StreamType, VoiceConnectionStatus, entersState } = require('@discordjs/voice');
+const ytdl = require('ytdl-core');
+const yts = require('yt-search');
+
+// ========== CONFIGURATION ==========
+const TOKEN = 'TON_TOKEN_ICI';
+const CLIENT_ID = 'TON_CLIENT_ID_ICI';
+
+// ========== CLIENT ==========
+const client = new Client({
+    intents: [
+        GatewayIntentBits.Guilds,
+        GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.MessageContent,
+        GatewayIntentBits.GuildMembers,
+        GatewayIntentBits.GuildVoiceStates,
+        GatewayIntentBits.GuildModeration
+    ]
+});
+
+// ========== DONNÉES ==========
+const blacklist = new Map();
+const musicQueues = new Map();
+
+// ========== CLASSE MUSIQUE ==========
+class Queue {
+    constructor() {
+        this.songs = [];
+        this.connection = null;
+        this.player = createAudioPlayer();
+        this.isPlaying = false;
+        this.currentSong = null;
+    }
+}
+
+// ========== COMMANDES ==========
+const commands = [
+    {
+        name: 'ping',
+        description: '🏓 Vérifier la latence du bot'
+    },
+    {
+        name: 'kick',
+        description: '👢 Expulser un membre',
+        options: [
+            {
+                name: 'membre',
+                type: 6,
+                description: 'Le membre à expulser',
+                required: true
+            },
+            {
+                name: 'raison',
+                type: 3,
+                description: 'Raison de l\'expulsion',
+                required: false
+            }
+        ]
+    },
+    {
+        name: 'ban',
+        description: '🔨 Bannir un membre',
+        options: [
+            {
+                name: 'membre',
+                type: 6,
+                description: 'Le membre à bannir',
+                required: true
+            },
+            {
+                name: 'raison',
+                type: 3,
+                description: 'Raison du ban',
+                required: false
+            }
+        ]
+    },
+    {
+        name: 'unban',
+        description: '✅ Débannir un utilisateur',
+        options: [
+            {
+                name: 'userid',
+                type: 3,
+                description: 'ID de l\'utilisateur',
+                required: true
+            }
+        ]
+    },
+    {
+        name: 'clear',
+        description: '🗑️ Supprimer des messages',
+        options: [
+            {
+                name: 'nombre',
+                type: 4,
+                description: 'Nombre de messages (1-100)',
+                required: true,
+                min_value: 1,
+                max_value: 100
+            }
+        ]
+    },
+    {
+        name: 'blacklist',
+        description: '⛔ Gérer la blacklist',
+        options: [
+            {
+                name: 'action',
+                type: 3,
+                description: 'Action',
+                required: true,
+                choices: [
+                    { name: 'Ajouter', value: 'add' },
+                    { name: 'Retirer', value: 'remove' },
+                    { name: 'Liste', value: 'list' }
+                ]
+            },
+            {
+                name: 'utilisateur',
+                type: 6,
+                description: 'Utilisateur',
+                required: false
+            }
+        ]
+    },
+    {
+        name: 'role',
+        description: '🎭 Gérer les rôles',
+        options: [
+            {
+                name: 'action',
+                type: 3,
+                description: 'Action',
+                required: true,
+                choices: [
+                    { name: 'Ajouter', value: 'add' },
+                    { name: 'Retirer', value: 'remove' }
+                ]
+            },
+            {
+                name: 'membre',
+                type: 6,
+                description: 'Membre',
+                required: true
+            },
+            {
+                name: 'role',
+                type: 8,
+                description: 'Rôle',
+                required: true
+            }
+        ]
+    },
+    {
+        name: 'embed',
+        description: '📝 Créer un embed',
+        options: [
+            {
+                name: 'titre',
+                type: 3,
+                description: 'Titre',
+                required: true
+            },
+            {
+                name: 'description',
+                type: 3,
+                description: 'Description',
+                required: true
+            },
+            {
+                name: 'couleur',
+                type: 3,
+                description: 'Couleur (ex: #FF0000)',
+                required: false
+            }
+        ]
+    },
+    {
+        name: 'userinfo',
+        description: '👤 Info utilisateur',
+        options: [
+            {
+                name: 'membre',
+                type: 6,
+                description: 'Membre',
+                required: false
+            }
+        ]
+    },
+    {
+        name: 'serverinfo',
+        description: '🏠 Info serveur'
+    },
+    {
+        name: 'play',
+        description: '🎵 Jouer de la musique',
+        options: [
+            {
+                name: 'recherche',
+                type: 3,
+                description: 'URL YouTube ou recherche',
+                required: true
+            }
+        ]
+    },
+    {
+        name: 'skip',
+        description: '⏭️ Passer la musique'
+    },
+    {
+        name: 'stop',
+        description: '⏹️ Arrêter la musique'
+    },
+    {
+        name: 'queue',
+        description: '📋 Voir la file d\'attente'
+    },
+    {
+        name: 'nowplaying',
+        description: '🎶 Musique actuelle'
+    },
+    {
+        name: 'pause',
+        description: '⏸️ Mettre en pause'
+    },
+    {
+        name: 'resume',
+        description: '▶️ Reprendre'
+    },
+    {
+        name: 'leave',
+        description: '👋 Quitter le vocal'
+    }
+];
+
+// ========== ENREGISTREMENT DES COMMANDES ==========
+async function registerCommands() {
+    const rest = new REST({ version: '10' }).setToken(TOKEN);
+    try {
+        console.log('⏳ Enregistrement des commandes...');
+        await rest.put(Routes.applicationCommands(CLIENT_ID), { body: commands });
+        console.log('✅ Commandes enregistrées !');
+    } catch (error) {
+        console.error('❌ Erreur:', error);
+    }
+}
+
+// ========== BOT PRÊT ==========
+client.once('ready', () => {
+    console.log(`\n✅ Bot connecté: ${client.user.tag}\n`);
+    client.user.setActivity('🎵 /play | /help', { type: ActivityType.Listening });
+    registerCommands();
+});
+
+// ========== GESTION DES COMMANDES ==========
+client.on('interactionCreate', async interaction => {
+    if (!interaction.isChatInputCommand()) return;
+
+    const { commandName, guildId, member, guild, channel } = interaction;
+
+    // Vérifier blacklist
+    if (blacklist.has(interaction.user.id)) {
+        return interaction.reply({ 
+            content: '❌ Vous êtes blacklisté.', 
+            ephemeral: true 
+        });
+    }
+
+    try {
+        switch (commandName) {
+            // ========== PING ==========
+            case 'ping':
+                await interaction.reply(`🏓 Pong! Latence: **${client.ws.ping}ms**`);
+                break;
+
+            // ========== KICK ==========
+            case 'kick':
+                if (!member.permissions.has(PermissionFlagsBits.KickMembers)) {
+                    return interaction.reply({ content: '❌ Permission manquante: KICK_MEMBERS', ephemeral: true });
+                }
+
+                const kickTarget = interaction.options.getMember('membre');
+                const kickReason = interaction.options.getString('raison') || 'Aucune raison';
+
+                if (!kickTarget) {
+                    return interaction.reply({ content: '❌ Membre introuvable', ephemeral: true });
+                }
+
+                if (!kickTarget.kickable) {
+                    return interaction.reply({ content: '❌ Je ne peux pas kick ce membre', ephemeral: true });
+                }
+
+                await kickTarget.kick(kickReason);
+                
+                const kickEmbed = new EmbedBuilder()
+                    .setColor('#FF6B6B')
+                    .setTitle('👢 Membre expulsé')
+                    .addFields(
+                        { name: 'Membre', value: kickTarget.user.tag, inline: true },
+                        { name: 'Par', value: interaction.user.tag, inline: true },
+                        { name: 'Raison', value: kickReason }
+                    )
+                    .setTimestamp();
+
+                await interaction.reply({ embeds: [kickEmbed] });
+                break;
+
+            // ========== BAN ==========
+            case 'ban':
+                if (!member.permissions.has(PermissionFlagsBits.BanMembers)) {
+                    return interaction.reply({ content: '❌ Permission manquante: BAN_MEMBERS', ephemeral: true });
+                }
+
+                const banTarget = interaction.options.getMember('membre');
+                const banReason = interaction.options.getString('raison') || 'Aucune raison';
+
+                if (!banTarget) {
+                    return interaction.reply({ content: '❌ Membre introuvable', ephemeral: true });
+                }
+
+                if (!banTarget.bannable) {
+                    return interaction.reply({ content: '❌ Je ne peux pas ban ce membre', ephemeral: true });
+                }
+
+                await banTarget.ban({ reason: banReason });
+
+                const banEmbed = new EmbedBuilder()
+                    .setColor('#FF0000')
+                    .setTitle('🔨 Membre banni')
+                    .addFields(
+                        { name: 'Membre', value: banTarget.user.tag, inline: true },
+                        { name: 'Par', value: interaction.user.tag, inline: true },
+                        { name: 'Raison', value: banReason }
+                    )
+                    .setTimestamp();
+
+                await interaction.reply({ embeds: [banEmbed] });
+                break;
+
+            // ========== UNBAN ==========
+            case 'unban':
+                if (!member.permissions.has(PermissionFlagsBits.BanMembers)) {
+                    return interaction.reply({ content: '❌ Permission manquante', ephemeral: true });
+                }
+
+                const userId = interaction.options.getString('userid');
+
+                try {
+                    await guild.members.unban(userId);
+                    await interaction.reply(`✅ Utilisateur **${userId}** débanni`);
+                } catch {
+                    await interaction.reply({ content: '❌ Utilisateur non trouvé dans les bans', ephemeral: true });
+                }
+                break;
+
+            // ========== CLEAR ==========
+            case 'clear':
+                if (!member.permissions.has(PermissionFlagsBits.ManageMessages)) {
+                    return interaction.reply({ content: '❌ Permission manquante', ephemeral: true });
+                }
+
+                const amount = interaction.options.getInteger('nombre');
+                await channel.bulkDelete(amount, true);
+                await interaction.reply({ content: `✅ **${amount}** messages supprimés`, ephemeral: true });
+                break;
+
+            // ========== BLACKLIST ==========
+            case 'blacklist':
+                if (!member.permissions.has(PermissionFlagsBits.Administrator)) {
+                    return interaction.reply({ content: '❌ Seuls les admins peuvent gérer la blacklist', ephemeral: true });
+                }
+
+                const action = interaction.options.getString('action');
+                const user = interaction.options.getUser('utilisateur');
+
+                if (action === 'add' && user) {
+                    blacklist.set(user.id, user.tag);
+                    await interaction.reply(`✅ **${user.tag}** ajouté à la blacklist`);
+                } else if (action === 'remove' && user) {
+                    blacklist.delete(user.id);
+                    await interaction.reply(`✅ **${user.tag}** retiré de la blacklist`);
+                } else if (action === 'list') {
+                    if (blacklist.size === 0) {
+                        return interaction.reply('📋 Blacklist vide');
+                    }
+                    const list = Array.from(blacklist.values()).map(tag => `• ${tag}`).join('\n');
+                    const blEmbed = new EmbedBuilder()
+                        .setColor('#000000')
+                        .setTitle('📋 Blacklist')
+                        .setDescription(list);
+                    await interaction.reply({ embeds: [blEmbed] });
+                }
+                break;
+
+            // ========== ROLE ==========
+            case 'role':
+                if (!member.permissions.has(PermissionFlagsBits.ManageRoles)) {
+                    return interaction.reply({ content: '❌ Permission manquante', ephemeral: true });
+                }
+
+                const roleAction = interaction.options.getString('action');
+                const roleMember = interaction.options.getMember('membre');
+                const role = interaction.options.getRole('role');
+
+                if (roleAction === 'add') {
+                    await roleMember.roles.add(role);
+                    await interaction.reply(`✅ Rôle **${role.name}** ajouté à **${roleMember.user.tag}**`);
+                } else {
+                    await roleMember.roles.remove(role);
+                    await interaction.reply(`✅ Rôle **${role.name}** retiré de **${roleMember.user.tag}**`);
+                }
+                break;
+
+            // ========== EMBED ==========
+            case 'embed':
+                const title = interaction.options.getString('titre');
+                const description = interaction.options.getString('description');
+                const color = interaction.options.getString('couleur') || '#0099FF';
+
+                const customEmbed = new EmbedBuilder()
+                    .setColor(color)
+                    .setTitle(title)
+                    .setDescription(description)
+                    .setFooter({ text: `Par ${interaction.user.tag}` })
+                    .setTimestamp();
+
+                await interaction.reply({ embeds: [customEmbed] });
+                break;
+
+            // ========== USERINFO ==========
+            case 'userinfo':
+                const target = interaction.options.getMember('membre') || member;
+
+                const userEmbed = new EmbedBuilder()
+                    .setColor('#0099FF')
+                    .setTitle(`👤 ${target.user.tag}`)
+                    .setThumbnail(target.user.displayAvatarURL({ dynamic: true }))
+                    .addFields(
+                        { name: 'ID', value: target.id },
+                        { name: 'Surnom', value: target.nickname || 'Aucun' },
+                        { name: 'Compte créé', value: `<t:${Math.floor(target.user.createdTimestamp / 1000)}:R>` },
+                        { name: 'A rejoint', value: `<t:${Math.floor(target.joinedTimestamp / 1000)}:R>` },
+                        { name: 'Rôles', value: target.roles.cache.filter(r => r.id !== guild.id).map(r => r.name).join(', ') || 'Aucun' }
+                    )
+                    .setTimestamp();
+
+                await interaction.reply({ embeds: [userEmbed] });
+                break;
+
+            // ========== SERVERINFO ==========
+            case 'serverinfo':
+                const serverEmbed = new EmbedBuilder()
+                    .setColor('#0099FF')
+                    .setTitle(`🏠 ${guild.name}`)
+                    .setThumbnail(guild.iconURL({ dynamic: true }))
+                    .addFields(
+                        { name: 'ID', value: guild.id },
+                        { name: 'Propriétaire', value: `<@${guild.ownerId}>` },
+                        { name: 'Membres', value: `${guild.memberCount}` },
+                        { name: 'Créé', value: `<t:${Math.floor(guild.createdTimestamp / 1000)}:R>` },
+                        { name: 'Boosts', value: `${guild.premiumSubscriptionCount || 0} (Niveau ${guild.premiumTier})` }
+                    )
+                    .setTimestamp();
+
+                await interaction.reply({ embeds: [serverEmbed] });
+                break;
+
+            // ========== PLAY ==========
+            case 'play':
+                if (!member.voice.channel) {
+                    return interaction.reply({ content: '❌ Tu dois être en vocal!', ephemeral: true });
+                }
+
+                await interaction.deferReply();
+
+                const query = interaction.options.getString('recherche');
+                let queue = musicQueues.get(guildId);
+
+                if (!queue) {
+                    queue = new Queue();
+                    musicQueues.set(guildId, queue);
+                }
+
+                try {
+                    let songInfo;
+
+                    if (ytdl.validateURL(query)) {
+                        songInfo = await ytdl.getInfo(query);
+                        queue.songs.push({
+                            title: songInfo.videoDetails.title,
+                            url: songInfo.videoDetails.video_url,
+                            duration: formatDuration(songInfo.videoDetails.lengthSeconds),
+                            thumbnail: songInfo.videoDetails.thumbnails[0].url
+                        });
+                    } else {
+                        const results = await yts(query);
+                        if (!results.videos.length) {
+                            return interaction.editReply('❌ Aucun résultat trouvé');
+                        }
+                        const video = results.videos[0];
+                        queue.songs.push({
+                            title: video.title,
+                            url: video.url,
+                            duration: formatDuration(video.seconds),
+                            thumbnail: video.thumbnail
+                        });
+                    }
+
+                    const song = queue.songs[queue.songs.length - 1];
+                    const playEmbed = new EmbedBuilder()
+                        .setColor('#00FF00')
+                        .setTitle('✅ Ajouté à la file')
+                        .setDescription(`**${song.title}**`)
+                        .addFields({ name: 'Durée', value: song.duration, inline: true })
+                        .setThumbnail(song.thumbnail);
+
+                    await interaction.editReply({ embeds: [playEmbed] });
+
+                    if (!queue.isPlaying) {
+                        playMusic(member.voice.channel, queue, guildId);
+                    }
+                } catch (error) {
+                    console.error(error);
+                    await interaction.editReply('❌ Erreur lors de la lecture');
+                }
+                break;
+
+            // ========== SKIP ==========
+            case 'skip':
+                const skipQueue = musicQueues.get(guildId);
+                if (!skipQueue || !skipQueue.isPlaying) {
+                    return interaction.reply({ content: '❌ Aucune musique en cours', ephemeral: true });
+                }
+                skipQueue.player.stop();
+                await interaction.reply('⏭️ Musique passée');
+                break;
+
+            // ========== STOP ==========
+            case 'stop':
+                const stopQueue = musicQueues.get(guildId);
+                if (!stopQueue) {
+                    return interaction.reply({ content: '❌ Aucune musique en cours', ephemeral: true });
+                }
+                stopQueue.songs = [];
+                stopQueue.player.stop();
+                if (stopQueue.connection) stopQueue.connection.destroy();
+                musicQueues.delete(guildId);
+                await interaction.reply('⏹️ Musique arrêtée');
+                break;
+
+            // ========== QUEUE ==========
+            case 'queue':
+                const qList = musicQueues.get(guildId);
+                if (!qList || qList.songs.length === 0) {
+                    return interaction.reply({ content: '❌ File vide', ephemeral: true });
+                }
+
+                const queueEmbed = new EmbedBuilder()
+                    .setColor('#0099FF')
+                    .setTitle('📋 File d\'attente')
+                    .setDescription(
+                        qList.songs.slice(0, 10).map((s, i) => 
+                            `**${i + 1}.** ${s.title} \`[${s.duration}]\``
+                        ).join('\n')
+                    )
+                    .setFooter({ text: `${qList.songs.length} chanson(s)` });
+
+                await interaction.reply({ embeds: [queueEmbed] });
+                break;
+
+            // ========== NOWPLAYING ==========
+            case 'nowplaying':
+                const npQueue = musicQueues.get(guildId);
+                if (!npQueue || !npQueue.currentSong) {
+                    return interaction.reply({ content: '❌ Aucune musique', ephemeral: true });
+                }
+
+                const np = npQueue.currentSong;
+                const npEmbed = new EmbedBuilder()
+                    .setColor('#0099FF')
+                    .setTitle('🎶 En cours')
+                    .setDescription(`**${np.title}**`)
+                    .addFields({ name: 'Durée', value: np.duration })
+                    .setThumbnail(np.thumbnail);
+
+                await interaction.reply({ embeds: [npEmbed] });
+                break;
+
+            // ========== PAUSE ==========
+            case 'pause':
+                const pauseQ = musicQueues.get(guildId);
+                if (!pauseQ || !pauseQ.player) {
+                    return interaction.reply({ content: '❌ Aucune musique', ephemeral: true });
+                }
+                pauseQ.player.pause();
+                await interaction.reply('⏸️ Pause');
+                break;
+
+            // ========== RESUME ==========
+            case 'resume':
+                const resumeQ = musicQueues.get(guildId);
+                if (!resumeQ || !resumeQ.player) {
+                    return interaction.reply({ content: '❌ Aucune musique', ephemeral: true });
+                }
+                resumeQ.player.unpause();
+                await interaction.reply('▶️ Reprise');
+                break;
+
+            // ========== LEAVE ==========
+            case 'leave':
+                const leaveQ = musicQueues.get(guildId);
+                if (!leaveQ) {
+                    return interaction.reply({ content: '❌ Pas en vocal', ephemeral: true });
+                }
+                leaveQ.songs = [];
+                leaveQ.player.stop();
+                if (leaveQ.connection) leaveQ.connection.destroy();
+                musicQueues.delete(guildId);
+                await interaction.reply('👋 À plus!');
+                break;
+        }
+    } catch (error) {
+        console.error('Erreur:', error);
+        const msg = { content: '❌ Une erreur est survenue', ephemeral: true };
+        if (interaction.deferred || interaction.replied) {
+            await interaction.followUp(msg);
+        } else {
+            await interaction.reply(msg);
+        }
+    }
+});
+
+// ========== FONCTION MUSIQUE ==========
+async function playMusic(voiceChannel, queue, guildId) {
+    if (queue.songs.length === 0) {
+        queue.isPlaying = false;
+        if (queue.connection) queue.connection.destroy();
+        musicQueues.delete(guildId);
+        return;
+    }
+
+    queue.isPlaying = true;
+    const song = queue.songs[0];
+    queue.currentSong = song;
+
+    try {
+        if (!queue.connection) {
+            queue.connection = joinVoiceChannel({
+                channelId: voiceChannel.id,
+                guildId: guildId,
+                adapterCreator: voiceChannel.guild.voiceAdapterCreator
+            });
+
+            queue.connection.on(VoiceConnectionStatus.Disconnected, () => {
+                queue.connection.destroy();
+                musicQueues.delete(guildId);
+            });
+
+            queue.connection.subscribe(queue.player);
+        }
+
+        const stream = ytdl(song.url, {
+            filter: 'audioonly',
+            quality: 'highestaudio',
+            highWaterMark: 1 << 25
+        });
+
+        const resource = createAudioResource(stream, {
+            inputType: StreamType.Arbitrary
+        });
+
+        queue.player.play(resource);
+
+        queue.player.once(AudioPlayerStatus.Idle, () => {
+            queue.songs.shift();
+            queue.currentSong = null;
+            playMusic(voiceChannel, queue, guildId);
+        });
+
+        queue.player.on('error', error => {
+            console.error('Player error:', error);
+            queue.songs.shift();
+            queue.currentSong = null;
+            playMusic(voiceChannel, queue, guildId);
+        });
+
+    } catch (error) {
+        console.error('Play error:', error);
+        queue.songs.shift();
+        queue.currentSong = null;
+        playMusic(voiceChannel, queue, guildId);
+    }
+}
+
+// ========== UTILITAIRES ==========
+function formatDuration(seconds) {
+    const hours = Math.floor(seconds / 3600);
+    const mins = Math.floor((seconds % 3600) / 60);
+    const secs = seconds % 60;
+    
+    if (hours > 0) {
+        return `${hours}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+    }
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+// ========== DÉMARRAGE ==========
+client.login(TOKEN);
